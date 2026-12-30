@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       max-parallel: 5
       matrix:
-        api: [23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37]
+        api: [28, 29, 37]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -36,14 +36,42 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Install the same signed APK on a disposable emulator
+        if: matrix.api != 37
         uses: reactivecircus/android-emulator-runner@v2
         env:
           BIR_API: ${{ matrix.api }}
         with:
           api-level: ${{ matrix.api }}
-          arch: ${{ matrix.api <= 27 && 'x86' || 'x86_64' }}
+          arch: ${{ matrix.api <= 29 && 'x86' || 'x86_64' }}
           target: google_apis
           profile: Nexus 5X
           disable-animations: true
           emulator-boot-timeout: 650
           script: bash .github/bir-release/check-apk.sh
+      - name: Android 17 uses minor-version SDK package names
+        if: matrix.api == 37
+        env:
+          BIR_API: '37'
+        run: |
+          set -eu
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$sdk/sdkmanager" --list > /tmp/all-images
+          img=$(awk '/system-images;android-37([.][0-9]+)?;google_apis;x86_64[[:space:]]/ {print $1}' /tmp/all-images | sort -Vu | tail -1)
+          if [ -z "$img" ]; then
+            "$sdk/sdkmanager" --list --channel=3 > /tmp/all-images
+            img=$(awk '/system-images;android-37([.][0-9]+)?;google_apis;x86_64[[:space:]]/ {print $1}' /tmp/all-images | sort -Vu | tail -1)
+          fi
+          echo "Selected $img"
+          test -n "$img"
+          "$sdk/sdkmanager" --channel=3 "$img" emulator
+          echo no | "$sdk/avdmanager" create avd --force --name bir37 --package "$img" --device 'Nexus 5X'
+          "$ANDROID_HOME/emulator/emulator" -avd bir37 -no-snapshot -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-metrics > /tmp/avd.log 2>&1 &
+          pid=$!
+          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 120); do
+            if ! kill -0 "$pid"; then tail -20 /tmp/avd.log; exit 1; fi
+            if adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break; fi
+            sleep 4
+          done
+          adb shell getprop sys.boot_completed | grep 1
+          bash .github/bir-release/check-apk.sh

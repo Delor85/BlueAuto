@@ -52,11 +52,20 @@ open_app() {
 open_app
 sleep 7
 # FLAG_SECURE is intentional. Verify the activity tree, never capture the screen.
-adb shell dumpsys activity top >/tmp/bir-top
-if ! grep -F 'android.webkit.WebView' /tmp/bir-top >/dev/null; then
-  adb shell dumpsys activity "$pkg" >/tmp/bir-top
+mounted=0
+for turn in $(seq 1 6); do
+  adb shell dumpsys activity top >/tmp/bir-top
+  adb shell dumpsys activity "$pkg" >>/tmp/bir-top || true
+  if grep -qF 'android.webkit.WebView' /tmp/bir-top; then mounted=1; break; fi
+  adb shell uiautomator dump /data/local/tmp/bir-view.xml >/dev/null 2>&1 || true
+  if adb shell cat /data/local/tmp/bir-view.xml 2>/dev/null | grep -qE 'android.webkit.WebView|Crédit Blue|Blue balance'; then mounted=1; break; fi
+  sleep 4
+done
+if [ "$mounted" != 1 ]; then
+  grep -E 'MainActivity|WebView|android.widget|Permission Denial' /tmp/bir-top | cut -c1-110 | tail -10
+  adb logcat -d | grep -Ei 'webview|chromium|Process: com.profitloop.blueauto|ANR in com.profitloop.blueauto' | tail -10
+  exit 1
 fi
-grep -F 'android.webkit.WebView' /tmp/bir-top >/dev/null
 echo 'BIR account WebView mounted'
 adb shell am force-stop "$pkg"
 adb install -r --no-streaming "$apk" | grep 'Success'
