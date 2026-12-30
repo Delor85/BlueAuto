@@ -93,4 +93,16 @@ jobs:
             sleep 4
           done
           adb shell getprop sys.boot_completed | grep 1
-          bash .github/bir-release/check-apk.sh
+          # Keep the emulator awake until the deliberate sleep/wake cycle.
+          adb shell settings put system screen_off_timeout 600000
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          if ! bash .github/bir-release/check-apk.sh; then
+            adb shell dumpsys power | grep -E 'mWakefulness=' || true
+            adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|mCurrentFocus' | cut -c1-160 | head -6
+            adb logcat -d | grep -E 'Process: com.profitloop.blueauto|ANR in com.profitloop.blueauto|FATAL EXCEPTION|Force finishing activity' | cut -c1-180 | tail -8
+            exit 1
+          fi
