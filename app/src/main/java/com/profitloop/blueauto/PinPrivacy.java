@@ -16,6 +16,21 @@ final class PinPrivacy {
     private final AccessibilityService service;
     private View cover;
     private boolean drawn;
+    // Keep the cover while cancellation or dismissal is still being rendered by Phone.
+    private final android.os.Handler disposal = new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean closing;
+    private boolean exposedInput;
+    private AccessibilityNodeInfo originalEmptyField;
+    private final Runnable verifyClosed = new Runnable() {
+        @Override public void run() {
+            if (!closing || cover == null) return;
+            if (stillVisible()) {
+                disposal.postDelayed(this, 450L);
+            } else {
+                dispose();
+            }
+        }
+    };
     private final Rect region = new Rect();
     private int window = -1;
     private String owner = "";
@@ -26,10 +41,12 @@ final class PinPrivacy {
         return (WindowManager) service.getSystemService(Context.WINDOW_SERVICE);
     }
     boolean mount(AccessibilityNodeInfo field) {
-        if (cover != null) return covers(field);
+        if (closing && !stillVisible()) dispose();
+        if (cover != null) return !closing && covers(field);
         Rect rect = new Rect();
         field.getBoundsInScreen(rect);
         if (rect.isEmpty() || rect.left < 0 || rect.top < 0 || field.getPackageName() == null) return false;
+        originalEmptyField = AccessibilityNodeInfo.obtain(field);
         window = field.getWindowId();
         owner = field.getPackageName().toString();
         region.set(rect);
@@ -55,7 +72,7 @@ final class PinPrivacy {
         catch (RuntimeException e) { clear(); return false; }
     }
     boolean covers(AccessibilityNodeInfo field) {
-        if (cover == null || field == null || !drawn || !cover.isShown()
+        if (closing || cover == null || field == null || !drawn || !cover.isShown()
                 || !cover.isAttachedToWindow() || field.getWindowId() != window
                 || !owner.equals(String.valueOf(field.getPackageName()))
                 || DeviceLockState.blocksUssd(service)) return false;
@@ -66,7 +83,45 @@ final class PinPrivacy {
         return region.equals(current) && pos[0] == region.left && pos[1] == region.top
                 && cover.getWidth() == region.width() && cover.getHeight() == region.height();
     }
+    void beginEntry() { exposedInput = true; }
+
+    private boolean stillVisible() {
+        try {
+            // A result can replace the editor inside the same Phone window.
+            // Refresh a temporary copy and release it without reading its text.
+            if (originalEmptyField != null) {
+                AccessibilityNodeInfo copy = AccessibilityNodeInfo.obtain(originalEmptyField);
+                try {
+                    if (copy.refresh()) return copy.isVisibleToUser() && (copy.isEditable() || copy.isFocused());
+                } finally { copy.recycle(); }
+            }
+            java.util.List<android.view.accessibility.AccessibilityWindowInfo> windows = service.getWindows();
+            if (windows != null) {
+                for (android.view.accessibility.AccessibilityWindowInfo item : windows) {
+                    if (item.getId() == window) {
+                        AccessibilityNodeInfo root = item.getRoot();
+                        return root == null || root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) != null;
+                    }
+                }
+            }
+            AccessibilityNodeInfo root = service.getRootInActiveWindow();
+            return root != null && root.getWindowId() == window
+                    && owner.equals(String.valueOf(root.getPackageName()));
+        } catch (RuntimeException unavailable) {
+            return true;
+        }
+    }
     void clear() {
+        if (cover == null || closing) return;
+        if (!exposedInput) { dispose(); return; }
+        closing = true;
+        disposal.postDelayed(verifyClosed, 220L);
+    }
+    void dispose() {
+        disposal.removeCallbacks(verifyClosed);
+        closing = false;
+        exposedInput = false;
+        if (originalEmptyField != null) { originalEmptyField.recycle(); originalEmptyField = null; }
         if (cover != null) {
             try { wm().removeViewImmediate(cover); } catch (RuntimeException ignored) {}
         }

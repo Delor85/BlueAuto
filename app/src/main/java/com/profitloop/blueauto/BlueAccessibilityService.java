@@ -257,6 +257,7 @@ public class BlueAccessibilityService extends AccessibilityService {
                 stopPrivateEntry(profileId, target);
                 return;
             }
+            privacy.beginEntry();
             pinSentToField = true;
             if (!setText(target.field,pin)) { stopPrivateEntry(profileId,target); return; }
             handler.postDelayed(() -> {
@@ -480,7 +481,7 @@ public class BlueAccessibilityService extends AccessibilityService {
         if (TextUtils.isEmpty(value)) return false;
         String text = value.toString();
         String numeric = digits(text);
-        if (pin.equals(numeric)) return true;
+        if (pin != null && pin.equals(numeric)) return true;
         String compact = text.replaceAll("\\s+", "");
         return compact.matches("[•●∙*×]{4}");
     }
@@ -781,6 +782,7 @@ public class BlueAccessibilityService extends AccessibilityService {
                 .putString("accessibility_runtime_state_v281", "DISCONNECTED")
                 .putLong("accessibility_runtime_at_v281", System.currentTimeMillis()).apply();
         resetAutomation();
+        privacy.dispose();
         super.onDestroy();
     }
 
