@@ -329,8 +329,19 @@
     }
 
     function refreshQueueSnapshot(){if(!bridge()||!window.AndroidBridge.refreshQueueSnapshot)return;try{window.AndroidBridge.refreshQueueSnapshot();}catch(ignored){}}
-    function mergeQueueSnapshot(data){var list=data&&data.commands||[],i;for(i=0;i<list.length;i+=1){if(list[i]&&list[i].public_id)upsert(list[i]);}render();}
-    function upsert(command){var i,index=-1,key;for(i=0;i<commands.length;i+=1){if(commands[i].public_id===command.public_id){index=i;break;}}if(index<0){commands.unshift(command);}else{for(key in command){if(Object.prototype.hasOwnProperty.call(command,key)){commands[index][key]=command[key];}}}commands=commands.slice(0,20);localStorage.setItem(storageKey(),JSON.stringify(commands));updateTabAttention();if(hasPendingCommands()){scheduleCommandPoll(5000);}}
+    function mergeQueueSnapshot(data){
+        if(!data||data.error||(data.node_code&&!window.BirDomain.same(configuration,data.node_code)))return;
+        commands=window.BirDomain.merge(commands,data.commands||[],TERMINAL);
+        persistCommands();render();
+    }
+    function persistCommands(){
+        try{localStorage.setItem(storageKey(),JSON.stringify(commands));}catch(ignored){}
+        updateTabAttention();if(hasPendingCommands())scheduleCommandPoll(5000);
+    }
+    function upsert(command){
+        commands=window.BirDomain.merge(commands,[command],TERMINAL);
+        persistCommands();
+    }
     function load(){try{var value=JSON.parse(localStorage.getItem(storageKey())||'[]');return Object.prototype.toString.call(value)==='[object Array]'?value:[];}catch(ignored){return [];}}
     function storageKey(){return 'blue_magic_embedded_commands_'+(configuration.profile_id||configuration.node_code||'default');}
     function render(){if(window.BirStore)window.BirStore.changed();var html='',i,c,state,detail,time;if(!commands.length){byId('commandList').innerHTML='<p class="muted">Aucune commande sur ce téléphone.</p>';updateModuleData();return;}for(i=0;i<commands.length;i+=1){c=commands[i];state=escapeHtml(c.state||'PENDING');detail=escapeHtml(c.result_message||c.operation||'Commande');time=c.updated_at||c.created_at||'';html+='<article class="command-item"><div class="command-item-top"><span class="command-id">'+escapeHtml(c.public_id||'')+'</span><span class="command-state state-'+state+'">'+escapeHtml(labels[c.state]||c.state||'—')+'</span></div><div class="command-detail">'+detail+'</div>'+(time?'<div class="command-time">Horodatage : '+escapeHtml(formatTime(time))+'</div>':'')+(c.state==='PENDING'?'<button type="button" class="button-small secondary" data-cancel-command="'+escapeHtml(c.public_id||'')+'">Annuler cette commande</button>':'')+'</article>';}byId('commandList').innerHTML=html;each('button[data-cancel-command]',function(button){button.onclick=function(){cancelRemote(button.getAttribute('data-cancel-command'));};});updateModuleData();}

@@ -47,6 +47,10 @@ try {
   }, '');
   assert.equal(unapprovedDsm.status, 409);
   assert.equal(unapprovedDsm.body.error.code, 'SUBORDINATE_APPROVAL_REQUIRED');
+  const inventory = await request('shadow_enroll',{node_code:'DSM12',phone_number:'699000002',inventory_only:true},dae.data.device_token);
+  assert.equal(inventory.data.shadow.approval_valid_hours,0);
+  const unpaired = await requestFailure('pair_device',{node_code:'DSM12',parent_node_code:'CE04',role:'DSM',mode:'ROBOT',phone_number:'699000002',device_name:'Inventory only',pairing_secret:PAIRING_SECRET},'',409);
+  assert.equal(unpaired.error.code,'SUBORDINATE_APPROVAL_EXPIRED');
   const approvedDsm = await request('shadow_enroll', {
     node_code: 'DSM12', phone_number: '699000002', display_name: 'DSM 12', zone: 'Centre'
   }, dae.data.device_token);
@@ -116,6 +120,12 @@ try {
   assert.equal(pos.data.node_code, 'POS37_DSM12_CE04');
   assert.equal(pos.data.official_node_code, 'POS37_DSM12_CE04');
   await attest(pos.data.device_token, 'c'.repeat(64), 1);
+  const assigned=await request('bir_assign',{child:pos.data.node_code,name:'Comptoir Centre'},dsm.data.device_token);
+  assert.ok(assigned.data.stock.some(x=>x.node_code===pos.data.node_code&&x.assignee==='Comptoir Centre'));
+  await requestFailure('bir_assign',{child:pos.data.node_code,name:'Outside scope'},dsmTwo.data.device_token,403);
+  await request('bir_post',{scope:'team',key:'test_message_001',message:'Comptoir ouvert'},dsm.data.device_token);
+  assert.equal((await request('bir_room',{scope:'parent'},pos.data.device_token)).data.posts.length,1);
+  assert.equal((await request('bir_room',{scope:'team'},dsmTwo.data.device_token)).data.posts.length,0);
   const shortPosFromDae = await requestFailure('create_command', {
     request_type: 'CHILD_BALANCE', target_node_code: 'POS37',
     client_request_id: 'integration-dae-short-pos-refused-01'
@@ -341,6 +351,7 @@ try {
   assert.equal(dashboard.data.nodes.some(node => node.node_code === 'CE04'
     && node.balance === 650), true);
   assert.equal(dashboard.data.nodes.some(node => node.device_kind === 'ANDROID'), true);
+  assert.ok(Number.isSafeInteger(dashboard.data.today.sales));
   assert.equal(dashboard.data.nodes.find(node => node.node_code === 'POS37_DSM12_CE04').official_node_code,
     'POS37_DSM12_CE04');
   assert.equal(typeof dashboard.data.nodes.find(node => node.node_code === 'CE04').robot_stale,

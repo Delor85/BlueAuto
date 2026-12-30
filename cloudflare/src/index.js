@@ -1571,7 +1571,7 @@ async function commandStatus(env, auth, input, headers) {
   const publicId = String(input.command_id || '').trim();
   const command = await env.DB.prepare(
     'SELECT public_id, requester_node_code, executor_node_code, target_node_code, operation, command_kind, target_phone, '
-    + 'amount, state, result_message, recipient_result_message, recipient_result_at, recipient_balance_after, '
+    + 'amount, requested_base_amount, commission_amount, commission_rate_bps, state, result_message, recipient_result_message, recipient_result_at, recipient_balance_after, '
     + 'operator_transaction_id, created_at, started_at, completed_at, updated_at '
     + 'FROM commands WHERE public_id = ? AND (requester_node_code = ? OR executor_node_code = ? OR target_node_code = ?)'
   ).bind(publicId, auth.node_code, auth.node_code, auth.node_code).first();
@@ -1582,11 +1582,13 @@ async function commandStatus(env, auth, input, headers) {
 function commandView(command, viewerNode = '') {
   const keys = [
     'public_id', 'requester_node_code', 'executor_node_code', 'target_node_code', 'operation',
-    'target_phone', 'amount', 'state', 'result_message', 'operator_transaction_id', 'created_at',
+    'target_phone', 'amount', 'requested_base_amount', 'commission_amount', 'commission_rate_bps', 'state', 'result_message', 'operator_transaction_id', 'created_at',
     'started_at', 'completed_at', 'updated_at'
   ];
   const view = Object.fromEntries(keys.filter(key => key in command).map(key => [key, command[key]]));
   if (command.command_kind) view.operation = command.command_kind;
+  if (command.operation === 'DISTRIBUTION_TRANSFER' && command.recipient_result_at && command.recipient_result_message)
+    view.recipient_result_at = command.recipient_result_at;
   const recipientView = command.operation === 'DISTRIBUTION_TRANSFER'
     && viewerNode && command.target_node_code === viewerNode
     && command.executor_node_code !== viewerNode;

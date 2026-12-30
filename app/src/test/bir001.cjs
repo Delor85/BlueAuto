@@ -18,4 +18,12 @@ const order={executor_node_code:'A',amount:300,target_phone:'622222222',complete
 for(const state of ['PENDING','UNKNOWN','LEASED','PIN_SUBMITTED'])assert.equal(D.risk([{...order,state}],root,order.target_phone,300,now),'blocked');
 assert.equal(D.risk([{...order,state:'SUCCEEDED'}],root,order.target_phone,300,now),'repeat');
 assert.equal(D.risk([{...order,state:'UNKNOWN'}],root,order.target_phone,400,now),'');
+const settled={SUCCEEDED:true,UNKNOWN:true};
+const backlog=Array.from({length:82},(_,i)=>({public_id:'v'+i,state:'SUCCEEDED',updated_at:new Date(now-i*1000).toISOString()}));
+const queue=D.merge([{public_id:'v0',state:'SUCCEEDED',amount:455}],[{public_id:'wait',state:'PENDING'},...backlog,{public_id:'v0',state:'PENDING'}],settled);
+assert.equal(queue.length,80);
+assert.equal(queue[0].public_id,'wait');
+assert.equal(queue[1].public_id,'v0');
+assert.equal(queue[1].state,'SUCCEEDED');
+assert.equal(queue[1].amount,455);
 console.log('BIR client contracts passed');

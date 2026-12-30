@@ -13,12 +13,12 @@ jobs:
     timeout-minutes: 25
     environment: production
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '24'
       - uses: gradle/actions/setup-gradle@v4
@@ -35,7 +35,31 @@ jobs:
           if [ -f app/src/test/bir001.cjs ]; then node app/src/test/bir001.cjs; fi
           if [ -f cloudflare/test/bir001.mjs ]; then node cloudflare/test/bir001.mjs; fi
           gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease
+      - name: Verify Worker and D1 migrations locally
+        working-directory: cloudflare
+        run: |
+          npm ci --no-fund --no-audit
+          npm run check
+      - name: Inspect production schema without reading customer data
+        working-directory: cloudflare
+        env:
+          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          node scripts/prepare-production-config.mjs
+          trap 'rm -f wrangler.production.jsonc' EXIT
+          npx --no-install wrangler deploy --config wrangler.production.jsonc --dry-run >/dev/null
+          npx --no-install wrangler d1 migrations list blue-magic --remote --config wrangler.production.jsonc > "$RUNNER_TEMP/pending"
+          grep -Eo '[0-9]{4}_[a-z0-9_]+\.sql|No migrations to apply' "$RUNNER_TEMP/pending"
+          npx --no-install wrangler deployments status --config wrangler.production.jsonc > "$RUNNER_TEMP/deployment"
+          test -s "$RUNNER_TEMP/deployment"
+          echo 'Worker deployment readable'
+          curl -fsS --max-time 20 'https://blue-magic-api.mbolodelorpro.workers.dev/api?action=health' | node -e 'let d=JSON.parse(require("fs").readFileSync(0)).data; if(d.database!=="online")process.exit(1); console.log("Active Worker",d.version)'
+
       - name: Verify production prerequisites without exporting credentials
+        if: always() && !cancelled()
         env:
           STORE: ${{ secrets.BLUE_MAGIC_ANDROID_KEYSTORE_BASE64 }}
           STOREPASS: ${{ secrets.BLUE_MAGIC_ANDROID_KEYSTORE_PASSWORD }}
