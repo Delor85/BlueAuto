@@ -2,6 +2,12 @@ name: BIR 0.0.1 Android
 on:
   push:
     branches: [codex/bir-0.0.1]
+    paths-ignore:
+      - '.github/workflows/bir-001.yml'
+      - '.github/workflows/bir-001-devices.yml'
+      - '.github/workflows/bir-001-live.yml'
+      - '.github/bir-release/**'
+      - 'AGENTS.md'
 permissions:
   contents: read
 concurrency:

@@ -1,0 +1,55 @@
+name: BIR 0.0.1 signed device coverage
+on:
+  push:
+    branches: [codex/bir-0.0.1]
+    paths:
+      - .github/bir-release/check-apk.sh
+      - .github/workflows/bir-001-devices.yml
+permissions:
+  actions: read
+  contents: read
+jobs:
+  android:
+    name: Android API ${{ matrix.api }}
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        api: [23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          run-id: 52707628926
+          github-token: ${{ github.token }}
+          name: BIR-0.0.1-vc71
+          path: release
+      - name: Check pinned release and enable emulator acceleration
+        run: |
+          grep -qx abd3cef1e0133f352810b781b50dc42b8e2aeae5 release/source.txt
+          echo 'ad02411f0760be3f2eae2368ffc2a4f6e2bd44a2ee5176f547a5277d3641d31b  release/BIR-0.0.1-vc71.apk' | sha256sum -c -
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install the same signed APK on a disposable emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          BIR_API: ${{ matrix.api }}
+        with:
+          api-level: ${{ matrix.api }}
+          arch: ${{ matrix.api < 26 && 'x86' || 'x86_64' }}
+          target: google_apis
+          profile: Nexus 5X
+          disable-animations: true
+          emulator-boot-timeout: 650
+          script: bash .github/bir-release/check-apk.sh
+      - name: Keep the synthetic screen for a visual check
+        uses: actions/upload-artifact@v4
+        with:
+          name: BIR-screen-${{ matrix.api }}
+          path: /tmp/bir-counter.png
+          retention-days: 3
