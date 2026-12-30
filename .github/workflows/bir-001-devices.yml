@@ -65,8 +65,20 @@ jobs:
           done
           test -n "$img" || { echo 'No stable API 37 image available with the installed licenses'; exit 1; }
           echo "Selected $img"
-          echo no | "$sdk/avdmanager" create avd --force --name bir37 --package "$img" --device 'Nexus 5X'
-          "$ANDROID_HOME/emulator/emulator" -avd bir37 -no-snapshot -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-metrics > /tmp/avd.log 2>&1 &
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avd="$ANDROID_AVD_HOME/bir37.avd"
+          echo no | "$sdk/avdmanager" create avd --force -n bir37 -p "$avd" --package "$img" --device 'Nexus 5X' || echo "Verifying device configuration"
+          if [ ! -s "$avd/config.ini" ]; then
+            test -s "$path/system.img"
+            mkdir -p "$avd"
+            printf '%s\n' 'AvdId=bir37' 'avd.ini.displayname=bir37' 'abi.type=x86_64' 'hw.cpu.arch=x86_64' 'hw.cpu.ncore=2' 'hw.ramSize=2048' 'hw.lcd.width=1080' 'hw.lcd.height=1920' 'hw.lcd.density=420' 'hw.gpu.enabled=yes' 'tag.id=google_apis' 'tag.display=Google APIs' 'disk.dataPartition.size=6G' "image.sysdir.1=$(echo "$img" | tr ';' '/')/" > "$avd/config.ini"
+          fi
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-37\n' "$avd" > "$ANDROID_AVD_HOME/bir37.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep bir37
+          "$ANDROID_HOME/emulator/emulator" -avd bir37 -no-snapshot -no-window -noaudio -gpu swiftshader_indirect -camera-back none -no-boot-anim -accel on > /tmp/avd.log 2>&1 &
           pid=$!
           trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
           for i in $(seq 1 120); do
