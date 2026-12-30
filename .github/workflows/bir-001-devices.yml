@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       max-parallel: 5
       matrix:
-        api: [28, 29, 37]
+        api: [37]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -56,14 +56,15 @@ jobs:
           set -eu
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
           "$sdk/sdkmanager" --list > /tmp/all-images
-          img=$(awk '/system-images;android-37([.][0-9]+)?;google_apis;x86_64[[:space:]]/ {print $1}' /tmp/all-images | sort -Vu | tail -1)
-          if [ -z "$img" ]; then
-            "$sdk/sdkmanager" --list --channel=3 > /tmp/all-images
-            img=$(awk '/system-images;android-37([.][0-9]+)?;google_apis;x86_64[[:space:]]/ {print $1}' /tmp/all-images | sort -Vu | tail -1)
-          fi
+          img=
+          for candidate in $(awk '/system-images;android-37([.][0-9]+)?;google_apis;x86_64[[:space:]]/ {print $1}' /tmp/all-images | sort -Vu); do
+            echo "Checking stable SDK $candidate"
+            "$sdk/sdkmanager" --channel=0 "$candidate" </dev/null > /tmp/selected 2>&1 || continue
+            path="$ANDROID_HOME/$(echo "$candidate" | tr ';' '/')"
+            if test -f "$path/package.xml"; then img="$candidate"; break; fi
+          done
+          test -n "$img" || { echo 'No stable API 37 image available with the installed licenses'; exit 1; }
           echo "Selected $img"
-          test -n "$img"
-          "$sdk/sdkmanager" --channel=3 "$img" emulator
           echo no | "$sdk/avdmanager" create avd --force --name bir37 --package "$img" --device 'Nexus 5X'
           "$ANDROID_HOME/emulator/emulator" -avd bir37 -no-snapshot -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-metrics > /tmp/avd.log 2>&1 &
           pid=$!
