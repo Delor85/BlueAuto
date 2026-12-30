@@ -55,6 +55,12 @@ jobs:
         run: |
           set -eu
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          if [ ! -x "$ANDROID_HOME/platform-tools/adb" ]; then
+            "$sdk/sdkmanager" --channel=0 'platform-tools' </dev/null
+          fi
+          adb version
+          adb start-server
           "$sdk/sdkmanager" --list > /tmp/all-images
           img=
           for candidate in $(awk '/system-images;android-37([.][0-9]+)?;google_apis;x86_64[[:space:]]/ {print $1}' /tmp/all-images | sort -Vu); do
