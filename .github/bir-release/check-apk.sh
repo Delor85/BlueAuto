@@ -71,16 +71,33 @@ adb shell am force-stop "$pkg"
 adb install -r --no-streaming "$apk" | grep 'Success'
 test "$(adb shell stat -c %u "/data/user/0/$pkg" | tr -d '\r')" = "$appuser"
 adb shell cat "$prefs" | grep -F BIR_DATA_PRESERVED >/dev/null
+echo "Opening updated APK"
 open_app
 sleep 4
 for cycle in $(seq 1 3); do
+  echo "Home and resume $cycle"
   adb shell input keyevent KEYCODE_HOME
+  if [ "$BIR_API" = 37 ]; then
+    # Android 17 handles Home asynchronously. Check the launcher before relaunching.
+    home_ready=0
+    for tick in $(seq 1 15); do
+      if adb shell dumpsys activity activities | grep -E 'topResumedActivity=.*[Ll]auncher' >/dev/null; then
+        home_ready=1
+        break
+      fi
+      sleep 1
+    done
+    test "$home_ready" = 1
+    sleep 2
+  fi
   open_app
 done
+echo "Sleep and wake"
 adb shell input keyevent KEYCODE_SLEEP
 sleep 2
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell input keyevent KEYCODE_MENU
+if [ "$BIR_API" = 37 ]; then sleep 2; fi
 open_app
 sleep 4
 adb shell dumpsys activity activities | grep -E 'mResumedActivity|ResumedActivity|topResumedActivity|topActivity' | grep -F "$pkg" >/dev/null
