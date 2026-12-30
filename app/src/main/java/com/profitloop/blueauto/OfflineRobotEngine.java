@@ -29,7 +29,8 @@ final class OfflineRobotEngine {
         if("FREEZE_SELF".equals(type)){node=AppConfig.nodeCode(c,profile);phone=digits(AppConfig.phoneNumber(c,profile));}
         String op=operation(type); validate(role,type,node,phone,amt,argument);
         int base=amt.isEmpty()?0:Integer.parseInt(amt),bps=Math.max(0,Math.min(5000,rateBps));
-        int commission="SUPPLY_CHILD".equals(type)?(int)Math.floor(base*bps/10000.0):0,total=base+commission;
+        int commission="SUPPLY_CHILD".equals(type)?(int)(((long)base*bps)/10000L):0,total=base+commission;
+        if (total > 999999999) throw new IllegalArgumentException("Montant total trop élevé.");
         JSONObject p=new JSONObject(); p.put("request_type",type);p.put("operation",op);p.put("target_node_code",node);p.put("target_phone",phone);p.put("amount",("SUPPLY_CHILD".equals(type)||"RETAIL_SALE".equals(type))?String.valueOf(total):"");p.put("requested_base_amount",base);p.put("base_amount",base);p.put("commission_rate_bps",bps);p.put("commission_amount",commission);p.put("total_amount",total);p.put("executor_node_code",AppConfig.nodeCode(c,profile));p.put("executor_phone",AppConfig.phoneNumber(c,profile));p.put("execution_path","LOCAL_ROBOT");p.put("offline_capable",true);p.put("command_argument",argument==null?"":argument.trim());
         String fingerprint=sha256(type+"|"+node+"|"+phone+"|"+base+"|"+bps+"|"+total+"|"+AppConfig.nodeCode(c,profile));p.put("confirmation_fingerprint",fingerprint);
         JSONObject result=new JSONObject();result.put("preview",p);return result;

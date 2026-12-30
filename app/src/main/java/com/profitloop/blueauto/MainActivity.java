@@ -2742,7 +2742,7 @@ public class MainActivity extends Activity {
         public void platformAction(String action, String payloadJson) {
             final String sourceProfile = AppConfig.profileId(MainActivity.this);
             String normalizedAction = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
-            if (("platform_snapshot".equals(normalizedAction) || "commission_policy".equals(normalizedAction)
+            if (("platform_snapshot".equals(normalizedAction) || ("commission_policy".equals(normalizedAction) && (payloadJson == null || !payloadJson.contains("\"_counter\"")))
                     || "ops_cockpit".equals(normalizedAction)) && !beginViewRead(normalizedAction, 1500L)) return;
             if ((normalizedAction.startsWith("mercenary_") || normalizedAction.startsWith("monetization_"))
                     && !isMockWorkspaceActive()) {
@@ -2751,9 +2751,12 @@ public class MainActivity extends Activity {
                 return;
             }
             new Thread(() -> {
+                String counter = "";
                 try {
                     JSONObject payload = payloadJson == null || payloadJson.trim().isEmpty()
                             ? new JSONObject() : new JSONObject(payloadJson);
+                    counter = payload.optString("_counter", "");
+                    payload.remove("_counter");
                     ApiClient client = new ApiClient(MainActivity.this);
                     if (normalizedAction.startsWith("owner_")) {
                         boolean superAdmin = isSuperAdminWorkspaceActive();
@@ -2780,16 +2783,18 @@ public class MainActivity extends Activity {
                     data.put("_action", action == null ? "" : action);
                     if (isMockWorkspaceActive()) data.put("_mock_route_node_code",
                             AppConfig.nodeCode(MainActivity.this, mockRouteProfile()));
-                    callback("onPlatformAction", data);
+                    if (!counter.isEmpty()) data.put("_counter", counter);
+                    callback(counter.isEmpty() ? "onPlatformAction" : "onCounterAction", data);
                 } catch (Exception error) {
                     if (!sourceProfile.equals(AppConfig.profileId(MainActivity.this))) return;
-                    if (normalizedAction.startsWith("bir_")) {
+                    if (!counter.isEmpty() || normalizedAction.startsWith("bir_")) {
                         try {
                             JSONObject problem = new JSONObject();
                             problem.put("_action", normalizedAction);
                             problem.put("error", true);
                             problem.put("message", readable(error));
-                            callback("onPlatformAction", problem);
+                            problem.put("_counter", counter);
+                            callback(counter.isEmpty() ? "onPlatformAction" : "onCounterAction", problem);
                         } catch (Exception ignored) {}
                     } else callbackError("onPlatformAction", error);
                 }

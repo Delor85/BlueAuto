@@ -1,7 +1,8 @@
 import {parseBlueMessage} from './blue-message.mjs';
 import {CAMTEL_USSD, canonicalCamtelIdentity, parseCamtelIdentity, publicCamtelCatalog} from './camtel-catalog.mjs';
 
-const API_VERSION = '2.9.6-cloudflare';
+import {commerce} from './commerce.mjs';
+const API_VERSION = '0.0.1-cloudflare';
 const ROBOT_LIVE_WINDOW_MINUTES = 15;
 const BALANCE_EVIDENCE_TTL_SECONDS = 3600;
 const REPORT_BALANCE_EVIDENCE_TTL_SECONDS = 14 * 3600;
@@ -45,12 +46,15 @@ export default {
       const input = request.method === 'POST' ? await readJson(request) : {};
       if (action === 'health') {
         await env.DB.prepare('SELECT 1 AS online').first();
-        return success({service: 'blue-magic-api', version: API_VERSION, database: 'online', capabilities: {commissions: true, commission_override: true, remote_results: true, participant_results: true, canonical_identity_v2: true, truthful_freshness: true, force_sync: true, network_audit: true, owner_admin: true, super_admin: true, free_ops_cockpit: true, premium_for_all: true, hierarchical_rescue: true, simple_pilotage: true, dae_pro_free: true, region_national_ops_free: true, owner_mock_entitlement: true, accounting: true, tchoronko: true, event_balance: true, offline_sync: true, bir_relay: true, queue_reconciliation: true, lease_recovery: true, distribution_command_center: true, stockout_forecast: true, anomaly_detection: true, operator_incident_inference: true, reconciliation_center: true, effective_modes: ['REMOTE','ROBOT']}}, 200, headers);
+        return success({service: 'blue-magic-api', version: API_VERSION, database: 'online', capabilities: {bir_commerce:true, commissions: true, commission_override: true, remote_results: true, participant_results: true, canonical_identity_v2: true, truthful_freshness: true, force_sync: true, network_audit: true, owner_admin: true, super_admin: true, free_ops_cockpit: true, premium_for_all: true, hierarchical_rescue: true, simple_pilotage: true, dae_pro_free: true, region_national_ops_free: true, owner_mock_entitlement: true, accounting: true, tchoronko: true, event_balance: true, offline_sync: true, bir_relay: true, queue_reconciliation: true, lease_recovery: true, distribution_command_center: true, stockout_forecast: true, anomaly_detection: true, operator_incident_inference: true, reconciliation_center: true, effective_modes: ['REMOTE','ROBOT']}}, 200, headers);
       }
       if (action === 'pair_device') return await pairDevice(env, input, headers);
 
       const auth = await authenticate(request, env);
       switch (action) {
+        case 'bir_stock': case 'bir_assign': case 'bir_post': case 'bir_room':
+        case 'bir_moderate': case 'bir_link':
+          return success(await commerce(env.DB,auth,action,input,ApiError),200,headers);
         case 'heartbeat': return await heartbeat(env, auth, input, headers);
         case 'force_sync': return await forceSyncRequest(env, auth, input, headers);
         case 'activate_robot': return await activateRobot(env, auth, input, headers);
@@ -2230,6 +2234,12 @@ async function shadowEnroll(env, auth, input, headers) {
       identity.node_code).run();
   }
   const internalDesired = existing?.node_code || desired;
+  // Inventory registration grants no permission to pair an Android device.
+  if (input.inventory_only === true) {
+    await env.DB.prepare("INSERT INTO shadow_accounts(node_code,created_by_node_code,terminal_type,display_name,zone,created_at) VALUES(?,?,'TCHORONKO_SHADOW',?,?,'1970-01-01T00:00:00Z') ON CONFLICT(node_code) DO NOTHING")
+      .bind(internalDesired,auth.node_code,displayName,zone).run();
+    return success({shadow:{node_code:identity.node_code,internal_node_code:internalDesired,approval_valid_hours:0,phone_number:p}},201,headers);
+  }
   await env.DB.batch([
     env.DB.prepare(
       "INSERT OR IGNORE INTO node_identity_aliases(alias_code,scope_parent_node_code,node_code,alias_kind) VALUES(?,'',?,'OFFICIAL')"
@@ -2472,7 +2482,7 @@ async function networkDashboard(env, auth, headers) {
     + 'SELECT n.node_code FROM nodes n JOIN network p ON n.parent_node_code = p.node_code '
     + 'WHERE n.active = 1) '
     + 'SELECT n.node_code, n.role, n.phone_number, n.parent_node_code, n.official_node_code, n.identity_state, '
-    + 'n.default_commission_bps, n.inbound_commission_bps, '
+    + 'n.default_commission_bps, n.inbound_commission_bps, s.terminal_type, s.display_name, s.zone, '
     + 'b.balance, b.source AS balance_source, b.evidence_kind, b.confidence, b.observed_at, b.valid_until, '
     + 'b.evidence_priority, b.operator_event_at, b.balance_quality, b.last_transaction_id, '
     + 'a.last_financial_activity_at, a.last_unbalanced_activity_at, '
@@ -2492,6 +2502,7 @@ async function networkDashboard(env, auth, headers) {
     + "(SELECT d.app_version FROM devices d WHERE d.node_code=n.node_code AND d.active=1 AND d.mode='ROBOT' ORDER BY d.robot_enabled DESC,d.last_seen_at DESC LIMIT 1) AS robot_app_version, "
     + "(SELECT MAX(d.last_seen_at) FROM devices d WHERE d.node_code=n.node_code AND d.active=1 AND d.mode='REMOTE') AS remote_last_seen_at "
     + 'FROM network x JOIN nodes n ON n.node_code = x.node_code '
+    + 'LEFT JOIN shadow_accounts s ON s.node_code=n.node_code AND s.created_by_node_code=n.parent_node_code '
     + 'LEFT JOIN account_balances b ON b.node_code = n.node_code '
     + 'LEFT JOIN node_activity_state a ON a.node_code = n.node_code ORDER BY n.role, n.node_code'
   ).bind(auth.node_code).all();
@@ -2500,12 +2511,16 @@ async function networkDashboard(env, auth, headers) {
     + 'SELECT n.node_code FROM nodes n JOIN network p ON n.parent_node_code = p.node_code '
     + 'WHERE n.active = 1) '
     + "SELECT COUNT(*) AS command_count, "
+    + "COALESCE((SELECT SUM(COALESCE(NULLIF(c.requested_base_amount,0),c.amount)) FROM commands c "
+    + "WHERE c.executor_node_code=? AND c.state='SUCCEEDED' AND c.operation IN ('DISTRIBUTION_TRANSFER','RETAIL_TRANSFER') "
+    + "AND datetime(COALESCE(c.completed_at,c.updated_at))>=datetime('now','+1 hour','start of day','-1 hour') "
+    + "AND datetime(COALESCE(c.completed_at,c.updated_at))<=datetime('now')),0) AS day_sales, "
     + "SUM(CASE WHEN state = 'SUCCEEDED' THEN 1 ELSE 0 END) AS success_count, "
     + "SUM(CASE WHEN state NOT IN ('SUCCEEDED','FAILED','UNKNOWN','BLOCKED','CANCELLED') THEN 1 ELSE 0 END) AS pending_count, "
     + "SUM(CASE WHEN state = 'SUCCEEDED' AND operation IN ('DISTRIBUTION_TRANSFER','RETAIL_TRANSFER') "
     + "THEN amount ELSE 0 END) AS successful_volume "
     + 'FROM commands WHERE requester_node_code IN (SELECT node_code FROM network)'
-  ).bind(auth.node_code).first();
+  ).bind(auth.node_code,auth.node_code).first();
   const decoratedNodes = [];
   for (const row of (nodes.results || [])) {
       const balance = row.balance == null ? null : Number(row.balance);
@@ -2545,6 +2560,7 @@ async function networkDashboard(env, auth, headers) {
     generated_at: new Date().toISOString(), root_node_code: auth.node_code,
     official_root_node_code: rootIdentity.node_code,
     nodes: decoratedNodes,
+    today: {at:new Date().toISOString(),sales:Number(summary?.day_sales||0)},
     summary: {
       command_count: Number(summary?.command_count || 0),
       success_count: Number(summary?.success_count || 0),
@@ -2877,9 +2893,9 @@ async function accountingSummary(env, auth, input, headers) {
     "FROM commands WHERE (requester_node_code=? OR executor_node_code=? OR target_node_code=?) " +
     "AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now',?) ORDER BY id DESC LIMIT 5000")
     .bind(auth.node_code,auth.node_code,auth.node_code,since).all();
-  let purchase_count=0,purchase_amount=0,sale_count=0,sale_amount=0,commission_amount=0,success_count=0,failed_count=0;
+  let uncertain_count=0,purchase_count=0,purchase_amount=0,sale_count=0,sale_amount=0,commission_amount=0,success_count=0,failed_count=0;
   for (const row of rows.results || []) {
-    if (row.state === 'SUCCEEDED') success_count += 1; else if (TERMINAL_STATES.has(row.state)) failed_count += 1;
+    if (row.state === 'SUCCEEDED') success_count += 1; else if(row.state==='UNKNOWN') uncertain_count++; else if (TERMINAL_STATES.has(row.state)) failed_count += 1;
     if (row.state !== 'SUCCEEDED') continue;
     const base = Number(row.requested_base_amount || row.amount || 0);
     if (row.operation === 'RETAIL_TRANSFER' && row.executor_node_code === auth.node_code) { sale_count += 1; sale_amount += base; }
@@ -2887,9 +2903,10 @@ async function accountingSummary(env, auth, input, headers) {
       if (row.target_node_code === auth.node_code) { purchase_count += 1; purchase_amount += base; }
       else if (row.executor_node_code === auth.node_code) { sale_count += 1; sale_amount += base; }
     }
-    commission_amount += Number(row.commission_amount || 0);
+    if (row.operation === 'DISTRIBUTION_TRANSFER' && row.target_node_code === auth.node_code)
+      commission_amount += Number(row.commission_amount || 0);
   }
-  return success({period:String(input.period||'day'),purchase_count,purchase_amount,sale_count,sale_amount,commission_amount,net_flow:sale_amount-purchase_amount,success_count,failed_count,source:'SERVER'},200,headers);
+  return success({period:String(input.period||'day'),purchase_count,purchase_amount,sale_count,sale_amount,commission_amount,uncertain_count,net_flow:sale_amount-purchase_amount,success_count,failed_count,source:'SERVER'},200,headers);
 }
 
 async function transactionLedger(env, auth, input, headers) {

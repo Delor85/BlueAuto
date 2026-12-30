@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {Miniflare} from 'miniflare';
+import {fileURLToPath} from 'node:url';
 
 const PAIRING_SECRET = randomBytes(32).toString('hex');
 const mf = new Miniflare({
   modules: true,
-  scriptPath: new URL('../src/index.js', import.meta.url).pathname,
+  scriptPath: fileURLToPath(new URL('../src/index.js', import.meta.url)),
+  modulesRules: [{type:'ESModule',include:['**/*.mjs']}],
   compatibilityDate: '2026-08-07',
   d1Databases: ['DB'],
   bindings: {PAIRING_SECRET, ALLOWED_ORIGIN: ''}
@@ -19,7 +21,7 @@ try {
     '0005_commission_policies_and_financial_quotes.sql', '0006_owner_admin_control_and_audit.sql',
     '0007_offline_events_and_bir_relay.sql', '0008_v290_free_ops_cockpit.sql',
     '0009_remote_sync_wake.sql', '0010_coherence_recovery_and_reconciliation.sql',
-    '0011_canonical_identity_participant_results.sql']) {
+    '0011_canonical_identity_participant_results.sql','0012_bir_commerce.sql']) {
     const schema = await readFile(new URL(`../migrations/${migration}`, import.meta.url), 'utf8');
     for (const statement of schema.split(';').map(value => value.replace(/^--.*$/gm, '').trim()).filter(Boolean)) {
       await db.prepare(statement).run();

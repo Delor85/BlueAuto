@@ -10,6 +10,10 @@
     function each(selector,fn){var items=document.querySelectorAll(selector),i;for(i=0;i<items.length;i+=1){fn(items[i]);}}
     function bridge(){return typeof window.AndroidBridge!=='undefined';}
     function displayNode(value){return value&&value.official_node_code||value&&value.node_code||value||'—';}
+    window.BirLive = {
+        data:function(){return {dashboard:dashboard,commands:commands.slice(),busy:actionInFlight};},
+        tab:showTab, execute:execute, refresh:function(){requestDashboard(true);refreshQueueSnapshot();}
+    };
     window.BlueMagicNative={
         onCommandPreview:function(data){handlePreview(data);},
         onPurchaseCapacity:function(data){handlePurchaseCapacity(data);},
@@ -17,7 +21,7 @@
         onCommandStatus:function(data){if(data&&data.command){upsert(data.command);render();if(TERMINAL[data.command.state]){try{if(window.AndroidBridge.kickSynchronization){window.AndroidBridge.kickSynchronization();}}catch(ignored){}requestDashboard(true);refreshQueueSnapshot();}scheduleCommandPoll(5000);}},
         onCommandCancelled:function(data){if(data.error){showToast(data.message||'Annulation impossible.');return;}if(data.command){upsert(data.command);render();showToast('Commande annulée.');}},
         onServerHealth:function(data){var line=byId('serverHealthStatus');if(data&&data.error){line.textContent=(data.code||'SERVER_ERROR')+' — '+(data.message||'Serveur inaccessible.');line.className='health-line notice-danger';showToast('Serveur inaccessible.');return;}line.textContent='EN LIGNE — '+(data.service||'blue-magic-api')+' • '+(data.version||'version inconnue')+' • D1 '+(data.database||'inconnu');line.className='health-line muted';showToast('Serveur B.I.R. / Blue Magic Engine en ligne.');},
-        onDashboard:function(data){if(data&&data.error){showToast((data.code||'DASHBOARD_ERROR')+' — '+(data.message||'Rapport indisponible.'));scheduleDashboardPoll();return;}dashboard=data||{};dashboardLoadedAt=new Date().getTime();renderDashboard();scheduleDashboardPoll();},onQueueSnapshot:function(data){mergeQueueSnapshot(data||{});}
+        onDashboard:function(data){if(data&&data.error){showToast((data.code||'DASHBOARD_ERROR')+' — '+(data.message||'Rapport indisponible.'));scheduleDashboardPoll();return;}dashboard=data||{};dashboardLoadedAt=new Date().getTime();renderDashboard();if(window.BirStore)window.BirStore.changed();scheduleDashboardPoll();},onQueueSnapshot:function(data){mergeQueueSnapshot(data||{});}
     };
     function initialize(){
         if(!bridge()){byId('nativeBadge').textContent='PONT ABSENT';byId('browserNotice').className='notice';return;}
@@ -55,7 +59,7 @@
         document.addEventListener('focusin',function(event){if(event.target&&event.target.tagName==='INPUT'){document.body.className='form-editing';try{window.AndroidBridge.setFormEditing(true);}catch(ignored){}}});
         document.addEventListener('focusout',function(){window.setTimeout(function(){if(!document.activeElement||document.activeElement.tagName!=='INPUT'){document.body.className='';try{window.AndroidBridge.setFormEditing(false);}catch(ignored){}}},180);});
         render();refresh(true);refreshQueueSnapshot();scheduleCommandPoll(5000);
-        if(dashboardRelevant()){requestDashboard(true);}scheduleDashboardPoll();
+        if(dashboardRelevant()&&!dashboardLoadedAt){requestDashboard(true);}scheduleDashboardPoll();
         document.addEventListener('visibilitychange',function(){
             if(document.visibilityState==='hidden'){clearPollingTimers();return;}
             scheduleCommandPoll(250);
@@ -173,7 +177,15 @@
         if(type==='RETAIL_SALE'&&!/^\d{9}$/.test(phone)){fieldIssue('retailPhone','Le numéro client doit avoir 9 chiffres.');return;}
         if(type==='RETAIL_SALE'&&!/^[1-9]\d{0,8}$/.test(amount)){fieldIssue('retailAmount','Saisissez un montant entier valide.');return;}
         if(type==='TRANSACTION_DETAILS'&&!/^[A-Za-z0-9_-]{6,64}$/.test(argument)){fieldIssue('transactionId','Saisissez un identifiant Blue valide.');return;}
-        pendingPreview={type:type,node:node,phone:phone,amount:amount,argument:argument,request_id:requestId(),capacity_check_id:''};if(type==='SUPPLY_CHILD'&&window.BIRCommissionPolicy&&window.BIRCommissionPolicy.getRateBps){pendingPreview.commission_rate_bps=Number(window.BIRCommissionPolicy.getRateBps(node)||0);pendingPreview.commission_base_amount=Number(amount||0);pendingPreview.original_amount=String(amount||'');}
+        pendingPreview={type:type,node:node,phone:phone,amount:amount,argument:argument,request_id:requestId(),capacity_check_id:''};if(type==='SUPPLY_CHILD'){
+            var applied=window.BirStore && window.BirStore.rate(node);
+            if(applied===null||typeof applied!=='number'||!window.BirDomain.quote(amount,applied)){
+                pendingPreview=null;
+                fieldIssue('childNode','Taux non vérifié ou montant hors limite. Actualisez les commissions de cet enfant. / Check commission and amount.');
+                return;
+            }
+            pendingPreview.commission_rate_bps=applied;pendingPreview.commission_base_amount=Number(amount||0);pendingPreview.original_amount=String(amount||'');}
+        if(type==='RETAIL_SALE'&&window.BirStore && !window.BirStore.allowRetail(phone,amount)){pendingPreview=null;return;}
         submittedForm=snapshotForm(type);setBusy(true);clearActionError();
         if(type==='REQUEST_SUPPLY'){
             capacityPolls=0;showActionProgress('Lecture du solde disponible du supérieur avant confirmation…');
@@ -185,6 +197,10 @@
             return;
         }
         showActionProgress('Vérification des numéros officiels et de la filiation…');
+        if(type==='SUPPLY_CHILD'&&configuration.mode==='ROBOT'&&configuration.robot_enabled){
+            window.AndroidBridge.previewCommandWithCommissionRate(type,node,phone,amount,pendingPreview.request_id,'',argument,pendingPreview.commission_rate_bps);
+            return;
+        }
         window.AndroidBridge.previewCommand(type,node,phone,amount,pendingPreview.request_id,'',argument);
     }
     function handlePurchaseCapacity(data){
@@ -224,17 +240,13 @@
         preview=data&&data.preview||{};fingerprint=String(preview.confirmation_fingerprint||'');
         if(!fingerprint){clearOneShotCommission(pendingPreview);setBusy(false);pendingPreview=null;submittedForm=null;showActionError({code:'PREVIEW_INCOMPLETE',message:'Le serveur n’a pas certifié les numéros de cette commande.'});return;}
         clearActionError();
-        if(pendingPreview.type==='SUPPLY_CHILD'&&typeof pendingPreview.commission_rate_bps==='number'&&!pendingPreview.legacy_commission_mode){
-            var expectedBps=Number(pendingPreview.commission_rate_bps||0),serverBps=Number(preview.commission_rate_bps||0);
-            if(expectedBps!==serverBps){
-                var legacyBase=Number(pendingPreview.commission_base_amount||pendingPreview.original_amount||pendingPreview.amount||0);
-                var legacyCommission=Math.floor(legacyBase*expectedBps/10000),legacyTotal=legacyBase+legacyCommission;
-                pendingPreview.legacy_commission_mode=true;
-                pendingPreview.commission_base_amount=legacyBase;
-                pendingPreview.amount=String(legacyTotal);
-                showActionProgress('Compatibilité serveur : '+String(expectedBps/100).replace('.',',')+' % appliqué localement, total '+formatMoney(legacyTotal)+' FCFA à certifier une seule fois…');
-                window.AndroidBridge.previewCommand(pendingPreview.type,pendingPreview.node,pendingPreview.phone,pendingPreview.amount,pendingPreview.request_id,pendingPreview.capacity_check_id,pendingPreview.argument);
-                return;
+        if(pendingPreview.type==='SUPPLY_CHILD'){
+            var expected=window.BirDomain.quote(pendingPreview.original_amount,pendingPreview.commission_rate_bps);
+            if(!expected||Number(preview.requested_base_amount)!==expected.base||Number(preview.commission_rate_bps)!==expected.bps||
+                Number(preview.commission_amount)!==expected.commission||Number(preview.amount)!==expected.total||
+                preview.operation!=='DISTRIBUTION_TRANSFER'||!window.BirStore.matchesChild(pendingPreview.node,preview)){
+                clearOneShotCommission(pendingPreview);setBusy(false);pendingPreview=null;submittedForm=null;
+                showActionError({code:'QUOTE_CONFLICT',message:'Envoi arrêté. Vérifiez le bénéficiaire, le taux et le total. / Verify recipient, rate and total.'});return;
             }
         }
         if(preview.robot_ready===false){showActionProgress((preview.robot_status||'ROBOT_OFFLINE')+' — '+(preview.robot_message||'Le Robot ne communique pas encore. La commande peut être mise en attente.'));}
@@ -242,7 +254,7 @@
         if(decision==='REPREVIEW'){return;}
         if(!decision){clearOneShotCommission(pendingPreview);setBusy(false);pendingPreview=null;submittedForm=null;showToast('Commande annulée avant toute composition. Le taux ponctuel a été supprimé.');return;}
         showActionProgress('Commande confirmée. Transmission au Robot de la SIM fournisseur…');
-        if(pendingPreview.type==='SUPPLY_CHILD'&&typeof pendingPreview.commission_rate_bps==='number'&&!pendingPreview.legacy_commission_mode&&window.AndroidBridge.createCommandWithCommissionRate){
+        if(pendingPreview.type==='SUPPLY_CHILD'&&(pendingPreview.customRate||preview.execution_path==='LOCAL_ROBOT')&&typeof pendingPreview.commission_rate_bps==='number'&&window.AndroidBridge.createCommandWithCommissionRate){
             window.AndroidBridge.createCommandWithCommissionRate(pendingPreview.type,pendingPreview.node,pendingPreview.phone,
                 pendingPreview.amount,pendingPreview.request_id,fingerprint,pendingPreview.capacity_check_id,pendingPreview.argument,pendingPreview.commission_rate_bps);
         }else{
@@ -263,20 +275,14 @@
         var commission=localCommission?Math.floor(base*rateBps/10000):Number(preview.commission_amount||0), total=localCommission?base+commission:Number(preview.amount||0);
         var quote=preview.operation==='DISTRIBUTION_TRANSFER' ? ('\nMONTANT DE BASE : '+formatMoney(base)+' FCFA\nCOMMISSION ('+String(rate).replace('.',',')+' %) : '+formatMoney(commission)+' FCFA\nTOTAL À RECEVOIR : '+formatMoney(total)+' FCFA') : ('\nMONTANT : '+formatMoney(preview.amount)+' FCFA');
         if(pendingPreview&&pendingPreview.type==='SUPPLY_CHILD'){
-            var entered=window.prompt('Vous êtes le supérieur de ce bénéficiaire. Vérifiez ou modifiez le taux appliqué uniquement à cet envoi (0 à 50 %). Le taux par défaut/personnalisé du compte n’est pas modifié par ce choix.',String(rate).replace('.',','));
+            var entered=window.prompt(quote+'\n\nVous êtes le supérieur de ce bénéficiaire. Vérifiez ou modifiez le taux appliqué uniquement à cet envoi (0 à 50 %). Le taux par défaut/personnalisé du compte n’est pas modifié par ce choix.',String(rate).replace('.',','));
             if(entered===null){return false;}
             var normalized=String(entered).replace(',','.').replace(/^\s+|\s+$/g,''), chosen=Number(normalized), chosenBps=Math.round(chosen*100);
-            if(!isFinite(chosen)||chosen<0||chosen>50){showToast('Taux invalide : choisissez une valeur entre 0 et 50 %.');return false;}
+            if(!/^\d{1,2}(?:\.\d{1,2})?$/.test(normalized)||!isFinite(chosen)||chosen<0||chosen>50){showToast('Taux invalide : choisissez une valeur entre 0 et 50 %.');return false;}
             if(chosenBps!==rateBps){
-                pendingPreview.commission_rate_bps=chosenBps;
+                pendingPreview.customRate=true;pendingPreview.commission_rate_bps=chosenBps;
                 if(window.BIRCommissionPolicy&&window.BIRCommissionPolicy.setOneShotRate){window.BIRCommissionPolicy.setOneShotRate(pendingPreview.node,chosenBps);}
                 showActionProgress('Nouveau taux '+String(chosen).replace('.',',')+' % : recalcul et nouvelle certification…');
-                if(pendingPreview.legacy_commission_mode){
-                    var changedBase=Number(pendingPreview.commission_base_amount||pendingPreview.original_amount||0);
-                    pendingPreview.amount=String(changedBase+Math.floor(changedBase*chosenBps/10000));
-                    window.AndroidBridge.previewCommand(pendingPreview.type,pendingPreview.node,pendingPreview.phone,pendingPreview.amount,pendingPreview.request_id,pendingPreview.capacity_check_id,pendingPreview.argument);
-                    return 'REPREVIEW';
-                }
                 if(window.AndroidBridge.previewCommandWithCommissionRate){
                     window.AndroidBridge.previewCommandWithCommissionRate(pendingPreview.type,pendingPreview.node,pendingPreview.phone,pendingPreview.amount,pendingPreview.request_id,pendingPreview.capacity_check_id,pendingPreview.argument,chosenBps);
                     return 'REPREVIEW';
@@ -298,7 +304,7 @@
         commandPollTimer=window.setTimeout(function(){commandPollTimer=null;refresh(false);},Math.max(250,delay||5000));
     }
     function refresh(forceAll){
-        var pending=[],i,start,count=0,max=forceAll?999:4;
+        var pending=[],i,start,count=0,max=forceAll?4:2;
         if(!bridge()||document.visibilityState==='hidden'){return;}
         for(i=0;i<commands.length;i+=1){if(!TERMINAL[commands[i].state]){pending.push(commands[i]);}}
         if(!pending.length){updateTabAttention();return;}
@@ -313,13 +319,13 @@
     function requestDashboard(force){
         var now=new Date().getTime();
         if(!bridge()||document.visibilityState==='hidden'){return;}
-        if(!force&&dashboardLoadedAt&&now-dashboardLoadedAt<5000){return;}
+        if(dashboardLoadedAt&&now-dashboardLoadedAt<(force?1200:5000)){return;}
         try{window.AndroidBridge.loadDashboard();dashboardLoadedAt=now;}catch(ignored){}
     }
     function scheduleDashboardPoll(){
         if(dashboardPollTimer){window.clearTimeout(dashboardPollTimer);dashboardPollTimer=null;}
         if(document.visibilityState==='hidden'||!dashboardRelevant()){return;}
-        dashboardPollTimer=window.setTimeout(function(){dashboardPollTimer=null;requestDashboard(false);scheduleDashboardPoll();},60000);
+        dashboardPollTimer=window.setTimeout(function(){dashboardPollTimer=null;if(!window.BirStore||window.BirStore.poll())requestDashboard(false);scheduleDashboardPoll();},180000);
     }
 
     function refreshQueueSnapshot(){if(!bridge()||!window.AndroidBridge.refreshQueueSnapshot)return;try{window.AndroidBridge.refreshQueueSnapshot();}catch(ignored){}}
@@ -327,7 +333,7 @@
     function upsert(command){var i,index=-1,key;for(i=0;i<commands.length;i+=1){if(commands[i].public_id===command.public_id){index=i;break;}}if(index<0){commands.unshift(command);}else{for(key in command){if(Object.prototype.hasOwnProperty.call(command,key)){commands[index][key]=command[key];}}}commands=commands.slice(0,20);localStorage.setItem(storageKey(),JSON.stringify(commands));updateTabAttention();if(hasPendingCommands()){scheduleCommandPoll(5000);}}
     function load(){try{var value=JSON.parse(localStorage.getItem(storageKey())||'[]');return Object.prototype.toString.call(value)==='[object Array]'?value:[];}catch(ignored){return [];}}
     function storageKey(){return 'blue_magic_embedded_commands_'+(configuration.profile_id||configuration.node_code||'default');}
-    function render(){var html='',i,c,state,detail,time;if(!commands.length){byId('commandList').innerHTML='<p class="muted">Aucune commande sur ce téléphone.</p>';updateModuleData();return;}for(i=0;i<commands.length;i+=1){c=commands[i];state=escapeHtml(c.state||'PENDING');detail=escapeHtml(c.result_message||c.operation||'Commande');time=c.updated_at||c.created_at||'';html+='<article class="command-item"><div class="command-item-top"><span class="command-id">'+escapeHtml(c.public_id||'')+'</span><span class="command-state state-'+state+'">'+escapeHtml(labels[c.state]||c.state||'—')+'</span></div><div class="command-detail">'+detail+'</div>'+(time?'<div class="command-time">Horodatage : '+escapeHtml(formatTime(time))+'</div>':'')+(c.state==='PENDING'?'<button type="button" class="button-small secondary" data-cancel-command="'+escapeHtml(c.public_id||'')+'">Annuler cette commande</button>':'')+'</article>';}byId('commandList').innerHTML=html;each('button[data-cancel-command]',function(button){button.onclick=function(){cancelRemote(button.getAttribute('data-cancel-command'));};});updateModuleData();}
+    function render(){if(window.BirStore)window.BirStore.changed();var html='',i,c,state,detail,time;if(!commands.length){byId('commandList').innerHTML='<p class="muted">Aucune commande sur ce téléphone.</p>';updateModuleData();return;}for(i=0;i<commands.length;i+=1){c=commands[i];state=escapeHtml(c.state||'PENDING');detail=escapeHtml(c.result_message||c.operation||'Commande');time=c.updated_at||c.created_at||'';html+='<article class="command-item"><div class="command-item-top"><span class="command-id">'+escapeHtml(c.public_id||'')+'</span><span class="command-state state-'+state+'">'+escapeHtml(labels[c.state]||c.state||'—')+'</span></div><div class="command-detail">'+detail+'</div>'+(time?'<div class="command-time">Horodatage : '+escapeHtml(formatTime(time))+'</div>':'')+(c.state==='PENDING'?'<button type="button" class="button-small secondary" data-cancel-command="'+escapeHtml(c.public_id||'')+'">Annuler cette commande</button>':'')+'</article>';}byId('commandList').innerHTML=html;each('button[data-cancel-command]',function(button){button.onclick=function(){cancelRemote(button.getAttribute('data-cancel-command'));};});updateModuleData();}
     function updateModuleData(){
         var success=0,pending=0,terminal=0,finance=0,i,c,start,end,duration='—',support='Aucun blocage local détecté.',last=null;
         for(i=0;i<commands.length;i+=1){
