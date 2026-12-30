@@ -1,0 +1,70 @@
+name: BIR 0.0.1 Android
+on:
+  push:
+    branches: [codex/bir-0.0.1]
+permissions:
+  contents: read
+concurrency:
+  group: bir-001-android
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.2'
+      - name: Tests and assembly
+        run: |
+          set -eu
+          grep -q 'versionName "0.0.1"' app/build.gradle
+          grep -q 'versionCode 71' app/build.gradle
+          grep -q 'minSdk 23' app/build.gradle
+          for f in app/src/main/assets/*.js; do node --check "$f"; done
+          node --check cloudflare/src/index.js
+          if [ -f app/src/test/bir001.cjs ]; then node app/src/test/bir001.cjs; fi
+          if [ -f cloudflare/test/bir001.mjs ]; then node cloudflare/test/bir001.mjs; fi
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease
+      - name: Verify update certificate and sign when available
+        env:
+          STORE: ${{ secrets.BLUE_MAGIC_ANDROID_KEYSTORE_BASE64 }}
+          BLUE_MAGIC_PILOT_KEYSTORE_PASSWORD: ${{ secrets.BLUE_MAGIC_ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir out
+          bt="$ANDROID_HOME/build-tools/34.0.0"
+          src=app/build/outputs/apk/release/app-release-unsigned.apk
+          "$bt/zipalign" -f -p 4 "$src" "$RUNNER_TEMP/aligned.apk"
+          if [ -n "$STORE" ] && [ -n "$BLUE_MAGIC_PILOT_KEYSTORE_PASSWORD" ]; then
+            umask 077
+            trap 'rm -f "$RUNNER_TEMP/key.p12"' EXIT
+            printf '%s' "$STORE" | base64 --decode > "$RUNNER_TEMP/key.p12"
+            apk=out/BIR-0.0.1-vc71.apk
+            "$bt/apksigner" sign --ks "$RUNNER_TEMP/key.p12" --ks-key-alias androiddebugkey --ks-pass env:BLUE_MAGIC_PILOT_KEYSTORE_PASSWORD --key-pass env:BLUE_MAGIC_PILOT_KEYSTORE_PASSWORD --min-sdk-version 23 --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$apk" "$RUNNER_TEMP/aligned.apk"
+            "$bt/apksigner" verify --verbose --print-certs "$apk" > out/verification.txt
+            grep -iq 'certificate SHA-256 digest: f51e1d84271d3c4e229ce3cb424b36c8d564832b939e496bfc50352339b769b5' out/verification.txt
+          else
+            echo '::warning::Historic signing unavailable. Unsigned package only.'
+            apk=out/BIR-0.0.1-vc71-UNSIGNED.apk
+            cp "$RUNNER_TEMP/aligned.apk" "$apk"
+          fi
+          "$bt/aapt" dump badging "$apk" > out/manifest.txt
+          grep -q "package: name='com.profitloop.blueauto' versionCode='71' versionName='0.0.1'" out/manifest.txt
+          grep -q "sdkVersion:'23'" out/manifest.txt
+          echo "$GITHUB_SHA" > out/source.txt
+          sha256sum "$apk" > out/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BIR-0.0.1-vc71
+          path: out/
+          retention-days: 21

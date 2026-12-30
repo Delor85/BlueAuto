@@ -12,8 +12,8 @@ android {
         applicationId "com.profitloop.blueauto"
         minSdk 23
         targetSdk 34
-        versionCode 70
-        versionName "2.9.9.6"
+        versionCode 71
+        versionName "0.0.1"
     }
 
     buildFeatures {
@@ -26,6 +26,7 @@ android {
     // v2.9.9.6 = vc70 adds the compact EN/FR control, AI discovery rail, in-app service guide and
     // role-aware Assistant guard. PoS cannot receive DAE/DSM-only guidance or child-supply preparation.
     // Finance/USSD/Cloudflare rules and the historical package/certificate identity remain unchanged.
+    // 0.0.1 keeps the existing package. Only a verified historic key can upgrade a retail installation.
     signingConfigs {
         pilotDebug {
             storeFile rootProject.file('.pilot-signing/debug.keystore')
@@ -40,7 +41,7 @@ android {
             signingConfig signingConfigs.pilotDebug
         }
         release {
-            signingConfig signingConfigs.pilotDebug
+            if (pilotKeystorePassword) signingConfig signingConfigs.pilotDebug
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }

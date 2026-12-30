@@ -18,7 +18,7 @@ import android.view.WindowManager;
  * biometric-protected lock is never dismissed and never receives an automated credential attempt.
  */
 public final class SimpleKeyguardAssistActivity extends Activity {
-    private static final long MAX_VISIBLE_MS = 1_200L;
+    private static final long MAX_VISIBLE_MS = 2_600L;
 
     static boolean launch(Context context) {
         if (context == null || DeviceLockState.isSecurelyLocked(context)
@@ -57,7 +57,16 @@ public final class SimpleKeyguardAssistActivity extends Activity {
         if (keyguard != null && keyguard.isKeyguardLocked()
                 && !DeviceLockState.hasSecureCredential(this)) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                keyguard.requestDismissKeyguard(this, null);
+                keyguard.requestDismissKeyguard(this, new KeyguardManager.KeyguardDismissCallback() {
+                    @Override public void onDismissSucceeded() {
+                        if (!DeviceLockState.blocksUssd(SimpleKeyguardAssistActivity.this)) {
+                            finishQuietly();
+                            RobotService.forceSync(getApplicationContext());
+                        }
+                    }
+                    @Override public void onDismissCancelled() { finishQuietly(); }
+                    @Override public void onDismissError() { finishQuietly(); }
+                });
             } else {
                 // Android 6/7: this window flag dismisses only a non-secure keyguard.
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
@@ -65,6 +74,16 @@ public final class SimpleKeyguardAssistActivity extends Activity {
         }
 
         new Handler(Looper.getMainLooper()).postDelayed(this::finishQuietly, MAX_VISIBLE_MS);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        getWindow().getDecorView().postDelayed(() -> {
+            if (!isFinishing() && !DeviceLockState.blocksUssd(this)) {
+                finishQuietly();
+                RobotService.forceSync(getApplicationContext());
+            }
+        }, 380L);
     }
 
     private void finishQuietly() {

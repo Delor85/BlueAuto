@@ -64,6 +64,7 @@ public class RobotService extends Service {
     private final Map<String, Long> apiRetryAtByProfile = new HashMap<>();
     private final Map<String, Integer> apiFailureCountByProfile = new HashMap<>();
     private final Map<String, Long> lastRemoteSnapshotByProfile = new HashMap<>();
+    private int consecutiveEmptyCycles;
     private long backoffMs = AppConfig.IDLE_POLL_MS;
     private int roundRobinIndex = 0;
     private PowerManager.WakeLock commandWakeLock;
@@ -362,8 +363,11 @@ public class RobotService extends Service {
                     if (!readiness.ready) {
                         handleRobotNotReady(profileId, readiness);
                         try {
-                            api.heartbeat();
-                            lastHeartbeatByProfile.put(profileId, System.currentTimeMillis());
+                            Long sent = lastHeartbeatByProfile.get(profileId);
+                            if (sent == null || System.currentTimeMillis() - sent >= AppConfig.HEARTBEAT_MS) {
+                                api.heartbeat();
+                                lastHeartbeatByProfile.put(profileId, System.currentTimeMillis());
+                            }
                         } catch (Exception ignored) {
                         }
                         lastProfileProblem = AppConfig.nodeCode(this, profileId)
@@ -425,6 +429,7 @@ public class RobotService extends Service {
                         }
                     }
                     if (lease.optBoolean("available", false)) {
+                    consecutiveEmptyCycles = 0;
                         JSONObject command = lease.optJSONObject("command");
                         if (command == null) throw new IllegalStateException("Commande louée absente.");
                         command.put("local_profile_id", profileId);
@@ -490,7 +495,10 @@ public class RobotService extends Service {
             }
 
             backoffMs = AppConfig.IDLE_POLL_MS;
-            nextDelay = Math.min(reportOutstanding ? 15_000L : AppConfig.IDLE_POLL_MS, remoteDelay);
+            consecutiveEmptyCycles = Math.min(12, consecutiveEmptyCycles + 1);
+            long idle = consecutiveEmptyCycles >= 12 ? 20_000L
+                    : consecutiveEmptyCycles >= 4 ? 10_000L : AppConfig.IDLE_POLL_MS;
+            nextDelay = Math.min(reportOutstanding ? 15_000L : idle, remoteDelay);
             if (!lastProfileProblem.isEmpty()) {
                 updateNotification(robotSummary("Une SIM signale « " + lastProfileProblem
                         + " »; les autres files continuent"));
@@ -736,7 +744,7 @@ public class RobotService extends Service {
         } else if ("WRONG_PIN".equals(code) || "PIN_BLOCKED".equals(code)) {
             state = "BLOCKED";
             if ("WRONG_PIN".equals(code)) AppConfig.setPinBlocked(this, profileId, true);
-        } else if ("RESULT_TIMEOUT".equals(code)
+        } else if ("PRIVATE_ENTRY_INTERRUPTED".equals(code) || "RESULT_TIMEOUT".equals(code)
                 || "USER_CANCELLED_UNCERTAIN".equals(code)
                 || "CONCURRENT_COMMAND_RECOVERY".equals(code)
                 || "SIM_LOST_DURING_COMMAND".equals(code)
@@ -1143,13 +1151,15 @@ public class RobotService extends Service {
             try {
                 long lastHeartbeat = lastHeartbeatByProfile.containsKey(profileId)
                         ? lastHeartbeatByProfile.get(profileId) : 0L;
-                if (now - lastHeartbeat >= REMOTE_HEARTBEAT_MS) {
+                long heartbeatPeriod = DeviceLockState.isScreenInteractive(this) ? REMOTE_HEARTBEAT_MS : 90_000L;
+                long snapshotPeriod = DeviceLockState.isScreenInteractive(this) ? REMOTE_SNAPSHOT_MS : 90_000L;
+                if (now - lastHeartbeat >= heartbeatPeriod) {
                     api.heartbeat(false);
                     lastHeartbeatByProfile.put(profileId, now);
                 }
                 long lastSnapshot = lastRemoteSnapshotByProfile.containsKey(profileId)
                         ? lastRemoteSnapshotByProfile.get(profileId) : 0L;
-                if (now - lastSnapshot >= REMOTE_SNAPSHOT_MS) {
+                if (now - lastSnapshot >= snapshotPeriod) {
                     JSONObject dashboard = api.dashboard();
                     AppConfig.prefs(this).edit()
                             .putString(REMOTE_CACHE_PREFIX + profileId, dashboard.toString())
@@ -1160,9 +1170,9 @@ public class RobotService extends Service {
                 }
                 clearProfileApiFailure(profileId);
                 long hbDue = (lastHeartbeatByProfile.containsKey(profileId)
-                        ? lastHeartbeatByProfile.get(profileId) : now) + REMOTE_HEARTBEAT_MS;
+                        ? lastHeartbeatByProfile.get(profileId) : now) + heartbeatPeriod;
                 long dashDue = (lastRemoteSnapshotByProfile.containsKey(profileId)
-                        ? lastRemoteSnapshotByProfile.get(profileId) : now) + REMOTE_SNAPSHOT_MS;
+                        ? lastRemoteSnapshotByProfile.get(profileId) : now) + snapshotPeriod;
                 nextDue = Math.min(nextDue, Math.min(hbDue, dashDue));
             } catch (Exception error) {
                 long failureRetryAt = Math.min(now + REMOTE_MAX_RETRY_MS, markProfileApiFailure(profileId));

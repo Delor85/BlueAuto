@@ -1,8 +1,6 @@
 package com.profitloop.blueauto;
 
 import android.accessibilityservice.AccessibilityService;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
@@ -43,6 +41,8 @@ public class BlueAccessibilityService extends AccessibilityService {
     private String retryCommandId = "";
     private String retryProfileId = "";
     private int promptRetries = 0;
+    private final PinPrivacy privacy = new PinPrivacy(this);
+    private boolean pinSentToField;
     private boolean pinWorkScheduled = false;
     private boolean submitScheduled = false;
 
@@ -180,7 +180,7 @@ public class BlueAccessibilityService extends AccessibilityService {
         PromptTarget target = findVerifiedPrompt(command, roots);
         if (target == null) {
             if (hasDefiniteMismatch(command, roots)) {
-                clickFirst(roots, "annuler", "cancel");
+                clickTrustedTelephonyFirst(roots, "annuler", "cancel");
                 RobotService.operatorResult(this, profileId, false, "CONFIRMATION_MISMATCH",
                         mismatchEvidence(command, visible, profileId), "");
                 resetAutomation();
@@ -211,65 +211,76 @@ public class BlueAccessibilityService extends AccessibilityService {
             return;
         }
 
-        try {
-            String pin = SecurePinStore.read(this, profileId);
-            if (!pin.matches("\\d{4}")) throw new IllegalStateException("PIN local invalide.");
-            if (fieldContainsPin(target.field, pin)) {
-                markPinReady(commandId, profileId);
+        if (DeviceLockState.blocksUssd(this) || pinSentToField) {
+            stopPrivateEntry(profileId, target);
+            return;
+        }
+        // Let the soft keyboard settle before measuring. Never paste into the phone application.
+        target.field.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        handler.postDelayed(() -> {
+            if (!isSamePending(PendingCommandStore.get(this, profileId), commandId,
+                    PendingCommandStore.DIALING, PendingCommandStore.AWAITING_PIN)) return;
+            PromptTarget ready = findVerifiedPrompt(command, externalRoots());
+            if (ready == null || DeviceLockState.blocksUssd(this)) {
+                retryPinWrite(commandId, profileId, attempt);
                 return;
             }
-
-            target.field.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            target.field.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
-            final int currentAttempt = attempt;
-            handler.postDelayed(() -> {
-                JSONObject current = PendingCommandStore.get(this, profileId);
-                if (!isSamePending(current, commandId,
-                        PendingCommandStore.DIALING, PendingCommandStore.AWAITING_PIN)) {
-                    pinWorkScheduled = false;
-                    return;
-                }
-                PromptTarget refreshed = findVerifiedPrompt(current, externalRoots());
-                if (refreshed == null) {
-                    retryPinWrite(commandId, profileId, currentAttempt);
-                    return;
-                }
-                boolean accepted;
-                if (currentAttempt == 0) {
-                    accepted = pastePin(refreshed.field, pin);
-                } else {
-                    accepted = setText(refreshed.field, pin);
-                }
-                final boolean actionAccepted = accepted;
-                handler.postDelayed(() -> verifyPinWrite(commandId, profileId,
-                        currentAttempt, pin, actionAccepted), 260L);
-            }, attempt == 0 ? 180L : 100L);
-        } catch (Exception error) {
-            pinWorkScheduled = false;
-            RobotService.operatorResult(this, profileId, false, "PIN_DECRYPTION_FAILED",
-                    "Impossible de lire le PIN chiffré local.", "");
-            resetAutomation();
-        }
+            if (!TextUtils.isEmpty(ready.field.getText()) && !showsHint(ready.field)) {
+                stopPrivateEntry(profileId, ready);
+                return;
+            }
+            if (!privacy.mount(ready.field)) {
+                stopPrivateEntry(profileId, ready);
+                return;
+            }
+            handler.postDelayed(() -> guardedWrite(commandId,profileId), 110L);
+        }, 180L);
     }
 
-    private void verifyPinWrite(String commandId, String profileId, int attempt,
-                                String pin, boolean actionAccepted) {
-        JSONObject command = PendingCommandStore.get(this, profileId);
-        if (!isSamePending(command, commandId, PendingCommandStore.DIALING, PendingCommandStore.AWAITING_PIN)) {
-            pinWorkScheduled = false;
+    private boolean showsHint(AccessibilityNodeInfo node) {
+        return android.os.Build.VERSION.SDK_INT >= 26 && node.isShowingHintText();
+    }
+
+    private void guardedWrite(String commandId, String profileId) {
+        JSONObject current = PendingCommandStore.get(this, profileId);
+        if (!isSamePending(current, commandId, PendingCommandStore.DIALING,
+                PendingCommandStore.AWAITING_PIN)) { privacy.clear(); return; }
+        PromptTarget target = findVerifiedPrompt(current, externalRoots());
+        if (target == null || !privacy.covers(target.field) || !target.field.isFocused()
+                || (!TextUtils.isEmpty(target.field.getText()) && !showsHint(target.field))) {
+            stopPrivateEntry(profileId, target);
             return;
         }
-        PromptTarget target = findVerifiedPrompt(command, externalRoots());
-        boolean finalFallback = attempt + 1 >= MAX_PIN_WRITE_ATTEMPTS
-                && actionAccepted && target != null && target.field.isVisibleToUser()
-                && target.field.isFocused() && !DeviceLockState.isKeyguardLocked(this);
-        // A first ACTION_SET_TEXT "true" is not proof of mutation on Android 11/OEM dialers. Try
-        // the independent clipboard path before accepting the last focused and visible fallback.
-        if (target != null && (fieldContainsPin(target.field, pin) || finalFallback)) {
-            markPinReady(commandId, profileId);
-            return;
+        try {
+            String pin = SecurePinStore.read(this, profileId);
+            if (pin == null || !pin.matches("\\d{4}")) {
+                stopPrivateEntry(profileId, target);
+                return;
+            }
+            pinSentToField = true;
+            if (!setText(target.field,pin)) { stopPrivateEntry(profileId,target); return; }
+            handler.postDelayed(() -> {
+                JSONObject active = PendingCommandStore.get(this,profileId);
+                if (!isSamePending(active, commandId, PendingCommandStore.DIALING,
+                        PendingCommandStore.AWAITING_PIN)) { privacy.clear(); return; }
+                PromptTarget refreshed = findVerifiedPrompt(active, externalRoots());
+                if (refreshed == null || !privacy.covers(refreshed.field)
+                        || !fieldContainsPin(refreshed.field,pin)) {
+                    stopPrivateEntry(profileId,refreshed); return;
+                }
+                markPinReady(commandId,profileId);
+            }, 120L);
+        } catch (Exception ex) { stopPrivateEntry(profileId,target); }
+    }
+
+    private void stopPrivateEntry(String profileId, PromptTarget target) {
+        if (target != null && !DeviceLockState.blocksUssd(this)) {
+            if (pinSentToField) setText(target.field,"");
+            clickFirst(target.root,"annuler","cancel");
         }
-        retryPinWrite(commandId, profileId, attempt);
+        resetAutomation();
+        RobotService.operatorResult(this,profileId,false,"PRIVATE_ENTRY_INTERRUPTED",
+                "Validation privée interrompue. Fermez le dialogue sur le Robot et vérifiez le résultat Blue avant reprise.","");
     }
 
     private void retryPinWrite(String commandId, String profileId, int attempt) {
@@ -287,7 +298,7 @@ public class BlueAccessibilityService extends AccessibilityService {
         PendingCommandStore.putBoolean(this, profileId, "confirmation_verified", true);
         PendingCommandStore.updateState(this, profileId, PendingCommandStore.PIN_SUBMITTED);
         pinWorkScheduled = false;
-        scheduleSubmit(commandId, profileId, 0, 350L);
+        scheduleSubmit(commandId, profileId, 0, 25L);
     }
 
     private void scheduleInspection(String commandId, String profileId) {
@@ -296,7 +307,7 @@ public class BlueAccessibilityService extends AccessibilityService {
                 PendingCommandStore.DIALING, PendingCommandStore.AWAITING_PIN)) return;
         if (++promptRetries > MAX_PROMPT_RETRIES) {
             List<AccessibilityNodeInfo> roots = externalRoots();
-            clickFirst(roots, "annuler", "cancel");
+            clickTrustedTelephonyFirst(roots, "annuler", "cancel");
             RobotService.operatorResult(this, profileId, false, "PIN_PROMPT_NOT_ACCESSIBLE",
                     "Blue Magic n’a pas pu accéder au champ PIN Camtel dans le délai prévu.", "");
             resetAutomation();
@@ -319,23 +330,30 @@ public class BlueAccessibilityService extends AccessibilityService {
             return;
         }
         PromptTarget target = findVerifiedPrompt(current, externalRoots());
-        boolean clicked = target != null && clickFirst(target.root,
+        if (target == null || !pinSentToField || !privacy.covers(target.field)) {
+            stopPrivateEntry(profileId, target);
+            return;
+        }
+        try {
+            if (!fieldContainsPin(target.field, SecurePinStore.read(this, profileId))) {
+                stopPrivateEntry(profileId,target); return;
+            }
+        } catch (Exception error) { stopPrivateEntry(profileId,target); return; }
+        boolean clicked = clickFirst(target.root,
                 "envoyer", "send", "confirmer", "confirm", "valider", "submit", "ok");
         if (clicked) {
             PendingCommandStore.updateState(this, profileId, PendingCommandStore.AWAITING_RESULT);
             submitScheduled = false;
             resetCountersOnly();
             RobotService.pinSubmitted(this, profileId);
+            handler.postDelayed(() -> {
+                if (commandId.equals(retryCommandId) && findVerifiedPrompt(current, externalRoots()) == null)
+                    privacy.clear();
+            }, 300L);
             return;
         }
-        if (attempt >= MAX_BUTTON_RETRIES) {
-            submitScheduled = false;
-            RobotService.operatorResult(this, profileId, false, "CONFIRM_BUTTON_NOT_FOUND",
-                    "Le PIN a été inséré, mais le bouton de validation Camtel n’est pas accessible.", "");
-            resetAutomation();
-            return;
-        }
-        handler.postDelayed(() -> submitPin(commandId, profileId, attempt + 1), 250L);
+        // A failed click cannot disprove submission. Never send a second click.
+        stopPrivateEntry(profileId,target);
     }
 
     private PromptTarget findVerifiedPrompt(JSONObject command, List<AccessibilityNodeInfo> roots) {
@@ -344,7 +362,7 @@ public class BlueAccessibilityService extends AccessibilityService {
         for (AccessibilityNodeInfo root : roots) {
             String text = collectText(root);
             String normalized = normalize(text);
-            if (!isPinPrompt(normalized)
+            if (!isTrustedTelephonyRoot(root) || !isPinPrompt(normalized)
                     || !confirmationMatches(normalized, expectedPhone, expectedAmount)) continue;
             AccessibilityNodeInfo field = findBestEditable(root);
             if (field != null) return new PromptTarget(root, field);
@@ -357,7 +375,7 @@ public class BlueAccessibilityService extends AccessibilityService {
         String expectedAmount = digits(command.optString("amount", "").replaceFirst("\\.0+$", ""));
         for (AccessibilityNodeInfo root : roots) {
             String text = normalize(collectText(root));
-            if (isPinPrompt(text) && confirmationHasDefiniteMismatch(text, expectedPhone, expectedAmount)) return true;
+            if (isTrustedTelephonyRoot(root) && isPinPrompt(text) && confirmationHasDefiniteMismatch(text, expectedPhone, expectedAmount)) return true;
         }
         return false;
     }
@@ -455,32 +473,6 @@ public class BlueAccessibilityService extends AccessibilityService {
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, pin);
         return field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
-    }
-
-    private boolean pastePin(AccessibilityNodeInfo field, String pin) {
-        ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-        if (clipboard == null) return false;
-        ClipData previous = null;
-        try {
-            if (clipboard.hasPrimaryClip()) previous = clipboard.getPrimaryClip();
-        } catch (Exception ignored) {
-        }
-        try {
-            clipboard.setPrimaryClip(ClipData.newPlainText("Blue Magic", pin));
-            field.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            field.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
-            boolean pasted = field.performAction(AccessibilityNodeInfo.ACTION_PASTE);
-            clipboard.setPrimaryClip(previous == null
-                    ? ClipData.newPlainText("", "") : previous);
-            return pasted;
-        } catch (Exception ignored) {
-            try {
-                clipboard.setPrimaryClip(previous == null
-                        ? ClipData.newPlainText("", "") : previous);
-            } catch (Exception ignoredAgain) {
-            }
-            return false;
-        }
     }
 
     private static boolean fieldContainsPin(AccessibilityNodeInfo field, String pin) {
@@ -688,6 +680,8 @@ public class BlueAccessibilityService extends AccessibilityService {
     }
 
     private void resetAutomation() {
+        privacy.clear();
+        pinSentToField = false;
         handler.removeCallbacksAndMessages(null);
         retryCommandId = "";
         retryProfileId = "";

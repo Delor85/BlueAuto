@@ -982,6 +982,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         webView.addJavascriptInterface(new NativeBridge(), "AndroidBridge");
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -2248,6 +2249,15 @@ public class MainActivity extends Activity {
 
     public final class NativeBridge {
         @JavascriptInterface
+        public void openOfficialGroup(String link) {
+            if (link == null || !link.matches("https://chat[.]whatsapp[.]com/[A-Za-z0-9_-]{16,40}")) return;
+            runOnUiThread(() -> {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(link))); }
+                catch (RuntimeException unavailable) { toast("WhatsApp / navigateur indisponible"); }
+            });
+        }
+
+        @JavascriptInterface
         public String getConfiguration() {
             try {
                 JSONObject value = new JSONObject();
@@ -2298,11 +2308,13 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void refreshQueueSnapshot() {
+            if (!beginViewRead("queue", 1800L)) return;
             final String profileId = AppConfig.profileId(MainActivity.this);
             new Thread(() -> {
                 try {
                     JSONObject snapshot = ApiClient.forProfile(MainActivity.this, profileId).queueSnapshot();
                     ServerQueueMirrorStore.save(MainActivity.this, profileId, snapshot);
+                    if (!profileId.equals(AppConfig.profileId(MainActivity.this))) return;
                     callback("onQueueSnapshot", snapshot);
                 } catch (Exception error) {
                     JSONObject cached = ServerQueueMirrorStore.get(MainActivity.this, profileId);
@@ -2506,6 +2518,8 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void loadDashboard() {
+            if (!beginViewRead("dashboard", 3000L)) return;
+            final String requestedProfile = AppConfig.profileId(MainActivity.this);
             new Thread(() -> {
                 try {
                     if (!AppConfig.isRobotMode(MainActivity.this)) {
@@ -2519,13 +2533,24 @@ public class MainActivity extends Activity {
                             return;
                         }
                     }
-                    JSONObject dashboard = new ApiClient(MainActivity.this).dashboard();
+                    JSONObject dashboard = ApiClient.forProfile(MainActivity.this, requestedProfile).dashboard();
+                    if (!requestedProfile.equals(AppConfig.profileId(MainActivity.this))) return;
                     rememberOfficialIdentity(dashboard);
                     callback("onDashboard", dashboard);
                 } catch (Exception error) {
                     callbackError("onDashboard", error);
                 }
             }).start();
+        }
+
+        private final java.util.Map<String, Long> reads = new java.util.HashMap<>();
+        private synchronized boolean beginViewRead(String action, long spacing) {
+            String key = AppConfig.profileId(MainActivity.this) + "/" + action;
+            long now = android.os.SystemClock.elapsedRealtime();
+            Long last = reads.get(key);
+            if (last != null && now - last < spacing) return false;
+            reads.put(key, now);
+            return true;
         }
 
         private void rememberOfficialIdentity(JSONObject dashboard) {
@@ -2715,7 +2740,10 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void platformAction(String action, String payloadJson) {
+            final String sourceProfile = AppConfig.profileId(MainActivity.this);
             String normalizedAction = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
+            if (("platform_snapshot".equals(normalizedAction) || "commission_policy".equals(normalizedAction)
+                    || "ops_cockpit".equals(normalizedAction)) && !beginViewRead(normalizedAction, 1500L)) return;
             if ((normalizedAction.startsWith("mercenary_") || normalizedAction.startsWith("monetization_"))
                     && !isMockWorkspaceActive()) {
                 callbackError("onPlatformAction", new SecurityException(
@@ -2748,12 +2776,22 @@ public class MainActivity extends Activity {
                         }
                     }
                     JSONObject data = client.platformAction(action, payload);
+                    if (!sourceProfile.equals(AppConfig.profileId(MainActivity.this))) return;
                     data.put("_action", action == null ? "" : action);
                     if (isMockWorkspaceActive()) data.put("_mock_route_node_code",
                             AppConfig.nodeCode(MainActivity.this, mockRouteProfile()));
                     callback("onPlatformAction", data);
                 } catch (Exception error) {
-                    callbackError("onPlatformAction", error);
+                    if (!sourceProfile.equals(AppConfig.profileId(MainActivity.this))) return;
+                    if (normalizedAction.startsWith("bir_")) {
+                        try {
+                            JSONObject problem = new JSONObject();
+                            problem.put("_action", normalizedAction);
+                            problem.put("error", true);
+                            problem.put("message", readable(error));
+                            callback("onPlatformAction", problem);
+                        } catch (Exception ignored) {}
+                    } else callbackError("onPlatformAction", error);
                 }
             }).start();
         }
