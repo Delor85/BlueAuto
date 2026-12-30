@@ -41,15 +41,9 @@ jobs:
           BIR_API: ${{ matrix.api }}
         with:
           api-level: ${{ matrix.api }}
-          arch: ${{ matrix.api < 26 && 'x86' || 'x86_64' }}
+          arch: ${{ matrix.api <= 27 && 'x86' || 'x86_64' }}
           target: google_apis
           profile: Nexus 5X
           disable-animations: true
           emulator-boot-timeout: 650
           script: bash .github/bir-release/check-apk.sh
-      - name: Keep the synthetic screen for a visual check
-        uses: actions/upload-artifact@v4
-        with:
-          name: BIR-screen-${{ matrix.api }}
-          path: /tmp/bir-counter.png
-          retention-days: 3

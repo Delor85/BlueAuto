@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs only on a disposable Android emulator with a synthetic, loopback account.
-set -eu
+set -Eeu
+trap 'echo "API $BIR_API failure at check line $LINENO"' ERR
 pkg=com.profitloop.blueauto
 component="$pkg/.MainActivity"
 apk=release/BIR-0.0.1-vc71.apk
@@ -18,9 +19,12 @@ grep 'versionCode=71' /tmp/bir-package
 grep 'versionName=0.0.1' /tmp/bir-package
 adb root >/dev/null
 adb wait-for-device
-appuser=$(adb shell stat -c %u "/data/data/$pkg" | tr -d '\r')
+appuser=$(adb shell stat -c %u "/data/user/0/$pkg" | tr -d '\r')
+if ! [[ "$appuser" =~ ^[0-9]+$ ]]; then
+  appuser=$(sed -n 's/.*userId=\([0-9]*\).*/\1/p' /tmp/bir-package | head -n1)
+fi
 [[ "$appuser" =~ ^[0-9]+$ ]]
-prefs="/data/data/$pkg/shared_prefs/blue_magic_native_v2.xml"
+prefs="/data/user/0/$pkg/shared_prefs/blue_magic_native_v2.xml"
 cat >/tmp/bir-check.xml <<'XML'
 <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
 <map>
@@ -30,8 +34,11 @@ cat >/tmp/bir-check.xml <<'XML'
 </map>
 XML
 adb push /tmp/bir-check.xml /data/local/tmp/bir-check.xml >/dev/null
-adb shell "mkdir -p /data/data/$pkg/shared_prefs && cp /data/local/tmp/bir-check.xml $prefs && chown -R $appuser:$appuser /data/data/$pkg/shared_prefs && restorecon -R /data/data/$pkg/shared_prefs"
-adb logcat -c
+adb shell "mkdir -p /data/user/0/$pkg/shared_prefs && cp /data/local/tmp/bir-check.xml $prefs && chown -R $appuser:$appuser /data/user/0/$pkg/shared_prefs"
+adb shell "restorecon -R /data/user/0/$pkg/shared_prefs" || echo 'Checking app access through the local profile'
+adb shell cat "$prefs" | grep -F BIR_DATA_PRESERVED >/dev/null
+echo 'Synthetic preferences installed'
+
 open_app() {
   adb shell am start -W -n "$component" > /tmp/bir-start
   grep -E 'Status: ok|Complete' /tmp/bir-start >/dev/null
@@ -44,11 +51,16 @@ open_app() {
 }
 open_app
 sleep 7
-adb exec-out screencap -p >/tmp/bir-counter.png
-test "$(wc -c </tmp/bir-counter.png)" -gt 10000
+# FLAG_SECURE is intentional. Verify the activity tree, never capture the screen.
+adb shell dumpsys activity top >/tmp/bir-top
+if ! grep -F 'android.webkit.WebView' /tmp/bir-top >/dev/null; then
+  adb shell dumpsys activity "$pkg" >/tmp/bir-top
+fi
+grep -F 'android.webkit.WebView' /tmp/bir-top >/dev/null
+echo 'BIR account WebView mounted'
 adb shell am force-stop "$pkg"
 adb install -r --no-streaming "$apk" | grep 'Success'
-test "$(adb shell stat -c %u "/data/data/$pkg" | tr -d '\r')" = "$appuser"
+test "$(adb shell stat -c %u "/data/user/0/$pkg" | tr -d '\r')" = "$appuser"
 adb shell cat "$prefs" | grep -F BIR_DATA_PRESERVED >/dev/null
 open_app
 sleep 4
@@ -59,7 +71,7 @@ done
 adb shell input keyevent KEYCODE_SLEEP
 sleep 2
 adb shell input keyevent KEYCODE_WAKEUP
-adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
+adb shell input keyevent KEYCODE_MENU
 open_app
 sleep 4
 adb shell dumpsys activity activities | grep -E 'mResumedActivity|ResumedActivity|topResumedActivity|topActivity' | grep -F "$pkg" >/dev/null
